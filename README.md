@@ -28,8 +28,9 @@ Via a dstack/Phala **app-compose you maintain** (kept with your deployment, not 
 this repo). In it:
 
 1. Reference the launcher image by its `@sha256` digest (from `build-image.sh`).
-2. Set the pinned commits `GATEWAY_COMMIT` / `VERIFIER_COMMIT` (audited full SHAs)
-   as literal env — they are measured into the attestation.
+2. Set the pinned sources `PRIVATE_AI_GATEWAY_REPO_URL` / `PRIVATE_AI_GATEWAY_REPO_COMMIT`
+   and `VERIFIER_REPO` / `VERIFIER_COMMIT` (audited full SHAs) as literal env —
+   they are measured into the attestation.
 3. Provide the runtime configuration as **dstack encrypted secrets** (`${VAR}`).
 4. `phala deploy` it (+ secrets), then verify the attestation against the CVM URL.
 

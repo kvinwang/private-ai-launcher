@@ -19,8 +19,11 @@ need() { command -v "$1" >/dev/null 2>&1 || die "missing tool: $1"; }
 need git; need cargo; need node; need npm; need uv; need supervisord
 
 # ---- config: public pins (from app-compose `environment:`) -------------------
-GATEWAY_REPO=${GATEWAY_REPO:?set GATEWAY_REPO}
-GATEWAY_COMMIT=${GATEWAY_COMMIT:?set GATEWAY_COMMIT (full 40-hex sha)}
+# The gateway's repo + commit double as its source provenance, so use the same
+# names the gateway binary reads (PRIVATE_AI_GATEWAY_REPO_URL/_COMMIT) and export
+# them — the launcher clones from them, and the gateway inherits them at startup.
+export PRIVATE_AI_GATEWAY_REPO_URL=${PRIVATE_AI_GATEWAY_REPO_URL:?set PRIVATE_AI_GATEWAY_REPO_URL}
+export PRIVATE_AI_GATEWAY_REPO_COMMIT=${PRIVATE_AI_GATEWAY_REPO_COMMIT:?set PRIVATE_AI_GATEWAY_REPO_COMMIT (full 40-hex sha)}
 VERIFIER_REPO=${VERIFIER_REPO:-https://github.com/Phala-Network/private-ai-verifier.git}
 VERIFIER_COMMIT=${VERIFIER_COMMIT:?set VERIFIER_COMMIT}
 
@@ -53,7 +56,7 @@ clone_at() { # url commit dest
 }
 
 # Clone the pinned sources (public repos).
-clone_at "$GATEWAY_REPO" "$GATEWAY_COMMIT" "$WORK/gateway"
+clone_at "$PRIVATE_AI_GATEWAY_REPO_URL" "$PRIVATE_AI_GATEWAY_REPO_COMMIT" "$WORK/gateway"
 clone_at "$VERIFIER_REPO" "$VERIFIER_COMMIT" "$WORK/verifier"
 
 # ---- build (cache-backed; --locked / npm ci / --frozen for determinism) ------
