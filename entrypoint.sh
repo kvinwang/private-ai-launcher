@@ -68,8 +68,15 @@ GATEWAY_BIN="$CARGO_TARGET_DIR/release/private-ai-gateway"
 log "build executor (npm ci + build)"
 ( cd "$WORK/gateway/middleware/executor" && npm ci --no-audit --no-fund && npm run build )
 
-log "freeze verifier venv (uv sync --frozen)"
-( cd "$WORK/verifier" && uv venv --python 3.10 .venv && uv sync --frozen --no-dev )
+# The gateway runs the provider-verifier bridge itself, via `uv run` in its OWN
+# project (scripts/private_ai_provider_verifier.py), so the env that must exist at
+# runtime is the gateway's — not the verifier's. requires-python is >=3.12 (see
+# the gateway's pyproject.toml). Provision it here, while Python downloads are
+# still allowed (UV_PYTHON_DOWNLOADS=never is exported below, for runtime only).
+# The pinned verifier checkout is used only as the bridge's package source via
+# PRIVATE_AI_VERIFIER_DIR (set below); it needs no venv of its own.
+log "freeze gateway provider-verifier venv (uv sync --frozen)"
+( cd "$WORK/gateway" && uv venv --python 3.12 .venv && uv sync --frozen --no-dev )
 
 # ---- upstream config seed (empty by default) ---------------------------------
 SEED="$STATE/upstreams.seed.json"
