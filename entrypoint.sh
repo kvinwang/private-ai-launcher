@@ -7,8 +7,8 @@
 #   clone (pinned commits) -> build (cargo / npm / uv) -> supervise
 #
 # This script + the launcher image are public and measured into the attestation;
-# everything it builds is cloned from public repos at pinned commits. See
-# README.md.
+# everything it builds is cloned from the public gateway repo at a pinned commit
+# (which also carries the gateway's vendored verifier package). See README.md.
 
 set -euo pipefail
 
@@ -24,8 +24,10 @@ need git; need cargo; need node; need npm; need uv; need supervisord
 # them — the launcher clones from them, and the gateway inherits them at startup.
 export PRIVATE_AI_GATEWAY_REPO_URL=${PRIVATE_AI_GATEWAY_REPO_URL:?set PRIVATE_AI_GATEWAY_REPO_URL}
 export PRIVATE_AI_GATEWAY_REPO_COMMIT=${PRIVATE_AI_GATEWAY_REPO_COMMIT:?set PRIVATE_AI_GATEWAY_REPO_COMMIT (full 40-hex sha)}
-VERIFIER_REPO=${VERIFIER_REPO:-https://github.com/Phala-Network/private-ai-verifier.git}
-VERIFIER_COMMIT=${VERIFIER_COMMIT:?set VERIFIER_COMMIT}
+# The attestation-verification code ships inside the gateway repo (its vendored
+# confidential_verifier package), so it is covered by PRIVATE_AI_GATEWAY_REPO_COMMIT
+# above — one repo, one pin, one provenance. The launcher does NOT clone a separate
+# verifier repo or set PRIVATE_AI_VERIFIER_DIR; the bridge uses its vendored copy.
 
 WORK=${WORK_DIR:-/work}
 SOCK=${PAG_SOCKET_DIR:-/run/pag}
@@ -55,9 +57,9 @@ clone_at() { # url commit dest
   rm -rf "$dest/.git"
 }
 
-# Clone the pinned sources (public repos).
+# Clone the pinned source (public repo). The gateway carries its own vendored
+# verifier package, so this is the only checkout.
 clone_at "$PRIVATE_AI_GATEWAY_REPO_URL" "$PRIVATE_AI_GATEWAY_REPO_COMMIT" "$WORK/gateway"
-clone_at "$VERIFIER_REPO" "$VERIFIER_COMMIT" "$WORK/verifier"
 
 # ---- build (cache-backed; --locked / npm ci / --frozen for determinism) ------
 log "build gateway (cargo --release --locked)"
@@ -70,11 +72,11 @@ log "build executor (npm ci + build)"
 
 # The gateway runs the provider-verifier bridge itself, via `uv run` in its OWN
 # project (scripts/private_ai_provider_verifier.py), so the env that must exist at
-# runtime is the gateway's — not the verifier's. requires-python is >=3.12 (see
-# the gateway's pyproject.toml). Provision it here, while Python downloads are
-# still allowed (UV_PYTHON_DOWNLOADS=never is exported below, for runtime only).
-# The pinned verifier checkout is used only as the bridge's package source via
-# PRIVATE_AI_VERIFIER_DIR (set below); it needs no venv of its own.
+# runtime is the gateway's. requires-python is >=3.12 (see the gateway's
+# pyproject.toml). Provision it here, while Python downloads are still allowed
+# (UV_PYTHON_DOWNLOADS=never is exported below, for runtime only). The bridge
+# imports its vendored confidential_verifier package from the gateway checkout, so
+# no separate verifier env or PRIVATE_AI_VERIFIER_DIR is needed.
 log "freeze gateway provider-verifier venv (uv sync --frozen)"
 ( cd "$WORK/gateway" && uv venv --python 3.12 .venv && uv sync --frozen --no-dev )
 
@@ -95,7 +97,6 @@ export PRIVATE_AI_GATEWAY_EXECUTOR_UDS_PATH="$SOCK/executor.sock"
 export PRIVATE_AI_GATEWAY_BACKEND_UDS_PATH="$SOCK/backend.sock"
 export PRIVATE_AI_GATEWAY_BIND="${PRIVATE_AI_GATEWAY_BIND:-0.0.0.0:8086}"
 export PRIVATE_AI_GATEWAY_UPSTREAM_VERIFIER="${PRIVATE_AI_GATEWAY_UPSTREAM_VERIFIER:-aci-dcap}"
-export PRIVATE_AI_VERIFIER_DIR="$WORK/verifier"
 export UV_NO_SYNC=1 UV_PYTHON_DOWNLOADS=never
 export PRIVATE_AI_GATEWAY_DSTACK_ENDPOINT="${PRIVATE_AI_GATEWAY_DSTACK_ENDPOINT:-unix:///var/run/dstack.sock}"
 export PRIVATE_AI_GATEWAY_UPSTREAM_CONFIG_PATH="${PRIVATE_AI_GATEWAY_UPSTREAM_CONFIG_PATH:-$STATE/upstreams.json}"

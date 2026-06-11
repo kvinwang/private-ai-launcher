@@ -8,10 +8,12 @@ dstack/Phala **TDX confidential VM**. The image ships only build toolchains
 clone (pinned commits) → build (cargo / npm / uv) → supervise
 ```
 
-cloning the gateway and verifier repos at the pinned `GATEWAY_*` / `VERIFIER_*`
-commits, building them, and running them under supervisord. Because the running
-bytes come from audited public commits and the image carries no source, the
-attestation covers a fully open, reproducible build.
+cloning the gateway repo at the pinned `GATEWAY_*` commit, building it, and
+running it under supervisord. The attestation-verification code is the gateway's
+own vendored `confidential_verifier` package, so it is covered by the same gateway
+commit — no separate verifier repo is cloned. Because the running bytes come from
+an audited public commit and the image carries no source, the attestation covers a
+fully open, reproducible build.
 
 ## Build the launcher image
 
@@ -28,9 +30,9 @@ Via a dstack/Phala **app-compose you maintain** (kept with your deployment, not 
 this repo). In it:
 
 1. Reference the launcher image by its `@sha256` digest (from `build-image.sh`).
-2. Set the pinned sources `PRIVATE_AI_GATEWAY_REPO_URL` / `PRIVATE_AI_GATEWAY_REPO_COMMIT`
-   and `VERIFIER_REPO` / `VERIFIER_COMMIT` (audited full SHAs) as literal env —
-   they are measured into the attestation.
+2. Set the pinned source `PRIVATE_AI_GATEWAY_REPO_URL` / `PRIVATE_AI_GATEWAY_REPO_COMMIT`
+   (audited full SHA) as literal env — it is measured into the attestation and also
+   pins the gateway's vendored verifier package.
 3. Provide the runtime configuration as **dstack encrypted secrets** (`${VAR}`).
 4. `phala deploy` it (+ secrets), then verify the attestation against the CVM URL.
 

@@ -4,8 +4,8 @@
 # private-ai-gateway stack from source inside a dstack/TDX CVM.
 #
 # It ships only build toolchains (rust + node + uv) + git + the entrypoint.
-# It contains NO application source — gateway/executor/verifier are all cloned at
-# pinned commits at runtime.
+# It contains NO application source — the gateway/executor (and the gateway's
+# vendored verifier package) are cloned at a pinned commit at runtime.
 #
 # Base images are pinned by @sha256 digest (the multi-arch index digest) for a
 # reproducible, attestable launcher image. Bump deliberately; re-resolve a digest
@@ -25,8 +25,8 @@ COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
-# uv (Python project/venv manager for the verifier). The astral uv image keeps
-# the binary at /uv.
+# uv (Python project/venv manager for the gateway's provider-verifier bridge).
+# The astral uv image keeps the binary at /uv.
 COPY --from=uv /uv /usr/local/bin/uv
 
 COPY entrypoint.sh /usr/local/bin/launcher
