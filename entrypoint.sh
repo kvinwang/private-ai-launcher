@@ -18,21 +18,16 @@ die() { printf '[%s] error: %s\n' "$PROG" "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing tool: $1"; }
 need git; need cargo; need node; need npm; need uv; need supervisord
 
-# Read the gateway source pin from the mounted git-launcher config.
-# /etc/git-launcher/gateway.conf is the single source of truth for the gateway
-# source pin: the launcher clones REPO_URL@COMMIT_SHA from it, and the gateway
-# binary reads the same file as its attested source provenance. The file is
-# mounted by the compose `configs:` block and measured into the attestation.
+# Resolve the gateway source pin from the launcher environment. REPO_URL and
+# COMMIT_SHA are literals in the compose file (measured into the attestation);
+# being in `environment:` they are part of Docker Compose's container config-hash,
+# so bumping COMMIT_SHA forces a container recreate on redeploy and the new pin
+# actually takes effect. The gateway binary reads its attested source provenance
+# from $GIT_LAUNCHER_CONF, so this script materializes that file from the same
+# single source below (see "write the git-launcher config").
+PRIVATE_AI_GATEWAY_REPO_URL=${PRIVATE_AI_GATEWAY_REPO_URL:?set PRIVATE_AI_GATEWAY_REPO_URL}
+PRIVATE_AI_GATEWAY_REPO_COMMIT=${PRIVATE_AI_GATEWAY_REPO_COMMIT:?set PRIVATE_AI_GATEWAY_REPO_COMMIT (full 40-hex sha)}
 GIT_LAUNCHER_CONF=${GIT_LAUNCHER_CONF:-/etc/git-launcher/gateway.conf}
-[ -f "$GIT_LAUNCHER_CONF" ] || die "missing $GIT_LAUNCHER_CONF (mount it via compose configs)"
-conf_value() { # key
-  sed -n "s/^$1=//p" "$GIT_LAUNCHER_CONF" | head -n1 | tr -d '\r' \
-    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
-}
-PRIVATE_AI_GATEWAY_REPO_URL=$(conf_value REPO_URL)
-PRIVATE_AI_GATEWAY_REPO_COMMIT=$(conf_value COMMIT_SHA)
-[ -n "$PRIVATE_AI_GATEWAY_REPO_URL" ] || die "REPO_URL missing in $GIT_LAUNCHER_CONF"
-[ -n "$PRIVATE_AI_GATEWAY_REPO_COMMIT" ] || die "COMMIT_SHA missing in $GIT_LAUNCHER_CONF"
 # The attestation-verification code ships inside the gateway repo (its vendored
 # confidential_verifier package), so it is covered by the same pin — one repo,
 # one provenance. No separate verifier checkout or PRIVATE_AI_VERIFIER_DIR.
@@ -42,6 +37,16 @@ SOCK=${PAG_SOCKET_DIR:-/run/pag}
 CACHE=${CACHE_DIR:-/var/lib/pag/cache}
 STATE=${STATE_DIR:-/var/lib/pag/state}
 mkdir -p "$WORK" "$SOCK" "$CACHE" "$STATE"
+
+# Write the git-launcher config the gateway reads for its attested source
+# provenance, from the pin resolved above. The path is fixed in the gateway
+# binary, which parses REPO_URL/COMMIT_SHA and ignores other keys.
+mkdir -p "$(dirname "$GIT_LAUNCHER_CONF")"
+cat > "$GIT_LAUNCHER_CONF" <<EOF
+REPO_URL=$PRIVATE_AI_GATEWAY_REPO_URL
+COMMIT_SHA=$PRIVATE_AI_GATEWAY_REPO_COMMIT
+WORK_DIR=$WORK/gateway
+EOF
 
 export HOME=${HOME:-/root}
 export CARGO_HOME=${CARGO_HOME:-$CACHE/cargo}
