@@ -15,19 +15,21 @@ commit — no separate verifier repo is cloned. Because the running bytes come f
 an audited public commit and the image carries no source, the attestation covers a
 fully open, reproducible build.
 
-## Build the launcher image
+## Build and pin the image
 
-The `build-launcher-image` GitHub Action builds `linux/amd64` reproducibly and
-pushes to `ghcr.io/<owner>/private-ai-launcher`. Trigger it by pushing a version
-tag or running it manually:
+Push a version tag (or run the `build-launcher-image` workflow from the Actions
+tab). It builds `linux/amd64` reproducibly and pushes
+`ghcr.io/<owner>/private-ai-launcher`:
 
 ```bash
-git tag 0.1.6 && git push origin 0.1.6   # or run the workflow from the Actions tab
+git tag 0.1.6 && git push origin 0.1.6
 ```
 
-The run prints the pushed `@sha256:` digest in its log. Pin that digest as the
-launcher image in your app-compose. The `Dockerfile` already pins its base images
-by digest; bump them deliberately.
+The run logs the pushed `@sha256:` digest. Pin that digest in your app-compose.
+
+The first push creates a **private** GHCR package. Set it to public, or the CVM
+cannot pull the image at boot. The `Dockerfile` pins its base images by digest;
+bump them deliberately.
 
 ## Deploy
 
