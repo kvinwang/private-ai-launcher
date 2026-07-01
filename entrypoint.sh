@@ -33,10 +33,9 @@ GIT_LAUNCHER_CONF=${GIT_LAUNCHER_CONF:-/etc/git-launcher/gateway.conf}
 # one provenance. No separate verifier checkout or PRIVATE_AI_VERIFIER_DIR.
 
 WORK=${WORK_DIR:-/work}
-SOCK=${PAG_SOCKET_DIR:-/run/pag}
 CACHE=${CACHE_DIR:-/var/lib/pag/cache}
 STATE=${STATE_DIR:-/var/lib/pag/state}
-mkdir -p "$WORK" "$SOCK" "$CACHE" "$STATE"
+mkdir -p "$WORK" "$CACHE" "$STATE"
 
 # Write the git-launcher config the gateway reads for its attested source
 # provenance, from the pin resolved above. The path is fixed in the gateway
