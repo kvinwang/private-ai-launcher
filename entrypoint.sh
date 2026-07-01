@@ -4,7 +4,7 @@
 # A public, auditable trust-root that boots the private-ai-gateway stack inside a
 # dstack/TDX CVM by building it from source:
 #
-#   clone (pinned commits) -> build (cargo / npm / uv) -> supervise
+#   clone (pinned commits) -> build (cargo / uv) -> supervise
 #
 # This script + the launcher image are public and measured into the attestation;
 # everything it builds is cloned from the public gateway repo at a pinned commit
@@ -16,7 +16,7 @@ PROG=launcher
 log() { printf '[%s] %s\n' "$PROG" "$*" >&2; }
 die() { printf '[%s] error: %s\n' "$PROG" "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing tool: $1"; }
-need git; need cargo; need node; need npm; need uv; need supervisord
+need git; need cargo; need uv; need supervisord
 
 # Resolve the gateway source pin from the launcher environment. REPO_URL and
 # COMMIT_SHA are literals in the compose file (measured into the attestation);
@@ -51,11 +51,10 @@ EOF
 export HOME=${HOME:-/root}
 export CARGO_HOME=${CARGO_HOME:-$CACHE/cargo}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$CACHE/target}
-export npm_config_cache=${npm_config_cache:-$CACHE/npm}
 export UV_CACHE_DIR=${UV_CACHE_DIR:-$CACHE/uv}
 export UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-$CACHE/uv-python}
 export PATH="$CARGO_HOME/bin:$PATH"
-mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR" "$npm_config_cache" "$UV_CACHE_DIR" "$UV_PYTHON_INSTALL_DIR"
+mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR" "$UV_CACHE_DIR" "$UV_PYTHON_INSTALL_DIR"
 
 # Clone helper: fetch an exact commit, verify it, then drop the .git directory.
 clone_at() { # url commit dest
@@ -80,9 +79,6 @@ log "build gateway (cargo --release --locked)"
 GATEWAY_BIN="$CARGO_TARGET_DIR/release/private-ai-gateway"
 [ -x "$GATEWAY_BIN" ] || die "gateway binary missing at $GATEWAY_BIN"
 
-log "build executor (npm ci + build)"
-( cd "$WORK/gateway/middleware/executor" && npm ci --no-audit --no-fund && npm run build )
-
 # The gateway runs the provider-verifier bridge itself, via `uv run` in its OWN
 # project (scripts/private_ai_provider_verifier.py), so the env that must exist at
 # runtime is the gateway's. requires-python is >=3.12 (see the gateway's
@@ -98,18 +94,13 @@ log "freeze gateway provider-verifier venv (uv sync --frozen)"
 # crash + logs to the container stdout. The gateway reads its whole policy from
 # the static config at $PRIVATE_AI_GATEWAY_CONFIG_PATH (mounted via compose
 # `configs:`, set in the compose `environment:`); it also seeds upstreams from
-# `upstream_config_seed_path` in that file. Here we only export what the
-# supervisord programs need: build dirs/binary, and the executor sockets.
+# `upstream_config_seed_path` in that file, and consults the control plane
+# in-process via its `middleware` config section. Here we only export what
+# supervisord needs: the gateway dir + binary.
 # Paths referenced from supervisord.conf as %(ENV_...)s.
 export PAG_GATEWAY_DIR="$WORK/gateway"
-export PAG_EXECUTOR_DIR="$WORK/gateway/middleware/executor"
 export PAG_GATEWAY_BIN="$GATEWAY_BIN"
-# Executor socket paths: the executor node process reads these env vars; they
-# MUST match the `executor` section in the mounted gateway config (which the
-# gateway binary reads). Keep both pointing at the same pair of sockets under $SOCK.
-export PRIVATE_AI_GATEWAY_EXECUTOR_UDS_PATH="$SOCK/executor.sock"
-export PRIVATE_AI_GATEWAY_BACKEND_UDS_PATH="$SOCK/backend.sock"
 export UV_NO_SYNC=1 UV_PYTHON_DOWNLOADS=never
 
-log "handing off to supervisord (gateway + executor)"
+log "handing off to supervisord (gateway)"
 exec supervisord -c /etc/supervisord.conf
