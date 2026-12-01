@@ -2,10 +2,10 @@
 
 A public, auditable **trust-root** image for running `private-ai-gateway` inside a
 dstack/Phala **TDX confidential VM**. The image ships only build toolchains
-(rust + node + uv) and an entrypoint — no application source. At boot it:
+(rust + uv) and an entrypoint — no application source. At boot it:
 
 ```
-clone (pinned commits) → build (cargo / npm / uv) → supervise
+clone (pinned commits) → build (cargo / uv) → supervise
 ```
 
 cloning the gateway repo at the pinned `GATEWAY_*` commit, building it, and
@@ -28,8 +28,43 @@ git tag 0.1.6 && git push origin 0.1.6
 The run logs the pushed `@sha256:` digest. Pin that digest in your app-compose.
 
 The first push creates a **private** GHCR package. Set it to public, or the CVM
-cannot pull the image at boot. The `Dockerfile` pins its base images by digest;
-bump them deliberately.
+cannot pull the image at boot. The `Dockerfile` pins its base images by digest
+and installs apt packages from a fixed snapshot.debian.org date; bump them
+deliberately.
+
+## Reproduce the image
+
+Anyone can rebuild a released image from source and get the same digest. Check
+out the commit it was built from (its release tag; the image also records it in
+`/etc/private-ai-launcher/source`) and build the way CI does: the same BuildKit
+version, `linux/amd64`, `SOURCE_DATE_EPOCH=0`, `rewrite-timestamp`, OCI media
+types, no buildx provenance or SBOM, and that commit as `LAUNCHER_COMMIT`.
+
+```bash
+git checkout <commit>
+docker buildx create --name launcher-repro --driver docker-container \
+  --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+SOURCE_DATE_EPOCH=0 docker buildx build --builder launcher-repro --no-cache \
+  --platform linux/amd64 --provenance=false --sbom=false \
+  --build-arg LAUNCHER_COMMIT=$(git rev-parse HEAD) \
+  --output type=oci,dest=launcher.tar,oci-mediatypes=true,rewrite-timestamp=true .
+tar -xOf launcher.tar index.json | jq -r '.manifests[0].digest'
+```
+
+The printed digest must equal the pinned one: the `@sha256:` in your app-compose,
+or the one `docker buildx imagetools inspect ghcr.io/redpill-ai/private-ai-launcher:<tag>`
+shows.
+
+## Verify the build provenance
+
+CI signs a build provenance attestation for each pushed image. It is stored
+next to the image and does not change its digest. It ties the digest to the
+workflow run and commit that built it:
+
+```bash
+gh attestation verify oci://ghcr.io/redpill-ai/private-ai-launcher@sha256:<digest> \
+  --repo redpill-ai/private-ai-launcher
+```
 
 ## Deploy
 
@@ -44,8 +79,11 @@ this repo). In it:
 4. `phala deploy` it (+ secrets), then verify the attestation against the CVM URL.
 
 ## Notes
-- Determinism: builds use `cargo --release --locked`, `npm ci`, `uv sync --frozen`;
-  a persistent `pal-cache` volume makes reboots cheap.
+- Determinism: builds use `cargo --release --locked` and `uv sync --frozen`. The
+  entrypoint empties the cargo and uv caches before every build, so each boot is
+  a clean build of the pinned commit. After the build it adds `LAUNCHER_SOURCE`
+  (this image's source commit) and `BUILD_OUTPUT_SHA256` (the gateway binary's
+  hash) to the gateway's `gateway.conf`.
 - supervisord runs the built processes with per-process `autorestart` and streams
   their logs (and its own events) to the container stdout — `docker logs` and
   dstack's log view show them, `supervisorctl status` reports state. A
