@@ -95,8 +95,10 @@ this repo). In it:
 - Determinism: builds use `cargo --release --locked` and `uv sync --frozen`. The
   entrypoint empties the cargo and uv caches before every build, so each boot is
   a clean build of the pinned commit. After the build it adds `LAUNCHER_SOURCE`
-  (this image's source commit) and `BUILD_OUTPUT_SHA256` (the gateway binary's
-  hash) to the gateway's `gateway.conf`.
+  (this image's source commit), `BUILD_OUTPUT_SHA256` (the gateway binary's
+  hash) and `SOURCE_SHA256` (the source pin, when set) to the gateway's
+  `gateway.conf`. A clean build takes about 90 s on 8 vCPUs and about 1.4 GB of
+  container disk, so every container start costs that.
 - supervisord runs the built processes with per-process `autorestart` and streams
   their logs (and its own events) to the container stdout — `docker logs` and
   dstack's log view show them, `supervisorctl status` reports state. A

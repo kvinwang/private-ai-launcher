@@ -40,8 +40,9 @@ GIT_LAUNCHER_CONF=${GIT_LAUNCHER_CONF:-/etc/git-launcher/gateway.conf}
 # confidential_verifier package), so it is covered by the same pin — one repo,
 # one provenance. No separate verifier checkout or PRIVATE_AI_VERIFIER_DIR.
 
-WORK=${WORK_DIR:-/work}
-CACHE=${CACHE_DIR:-/var/lib/pag/cache}
+# Fixed, not taken from the environment, so a compose file cannot redirect the build.
+WORK=/work
+CACHE=/var/lib/pag/cache
 STATE=${STATE_DIR:-/var/lib/pag/state}
 mkdir -p "$WORK" "$CACHE" "$STATE"
 
@@ -50,7 +51,9 @@ LAUNCHER_SOURCE=$(cat /etc/private-ai-launcher/source)
 [[ $LAUNCHER_SOURCE =~ @[0-9a-f]{40}$ ]] || die "bad launcher source: $LAUNCHER_SOURCE"
 
 # Empty the build caches on every boot, so the binary is a clean build of the
-# pinned commit and nothing is reused from the unmeasured cache volume.
+# pinned commit and nothing is reused from the unmeasured cache volume. This
+# includes CARGO_HOME: cargo does not re-check a cached .crate against
+# Cargo.lock, so a planted archive would be built as-is.
 # Set here, not inherited: the rust base image points CARGO_HOME at its toolchain.
 export HOME=${HOME:-/root}
 export CARGO_HOME=$CACHE/cargo
@@ -115,6 +118,7 @@ COMMIT_SHA=$PRIVATE_AI_GATEWAY_REPO_COMMIT
 WORK_DIR=$WORK/gateway
 LAUNCHER_SOURCE=$LAUNCHER_SOURCE
 BUILD_OUTPUT_SHA256=$BUILD_OUTPUT_SHA256
+SOURCE_SHA256=$PRIVATE_AI_GATEWAY_SOURCE_SHA256
 EOF
 
 # Run under supervisord and hand off.
