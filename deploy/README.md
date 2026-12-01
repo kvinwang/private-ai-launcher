@@ -1,11 +1,11 @@
 # Gateway deployments
 
-The private-ai-gateway deployments that run this launcher, as measured:
+The private-ai-gateway deployments that run this launcher. Each directory holds the compose its deployment runs, or will run once the latest change here is deployed:
 
 | Directory | Hostnames | Compose hash |
 |---|---|---|
-| `stable/` | `api.redpill.ai`, `tee.redpill.ai`, `inference.phala.com` | `f7136328f40a78a102ecebf9ccdbfd5cdf7f446fb42ddfe0b41e3dc8ddd7ace1` |
-| `beta/` | `inference-beta.phala.com`, `api-beta.redpill.ai`, `venice.phala.com` | `abdf722b606fd5cd0be0cddc82a0fdac3a26d1cc774f354235be428984616cd1` |
+| `stable/` | `api.redpill.ai`, `tee.redpill.ai`, `inference.phala.com` | `5f0aa2c45f6e00cb831186f12c086c15c326dc807eedb2751fd8ec6277ce1786` |
+| `beta/` | `inference-beta.phala.com`, `api-beta.redpill.ai`, `venice.phala.com` | `619005f1d9aa1be6e79e14b248ef936addbeb7d31762bb7f50d1377a4980d741` |
 
 `app-compose.json` is the exact file each deployment boots. Its sha256 is the
 `compose-hash` event in the deployment's attested boot log, so you can check
