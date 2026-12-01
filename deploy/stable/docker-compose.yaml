@@ -1,0 +1,301 @@
+# dstack / Phala deployment manifest for the private-ai-gateway stack via the launcher.
+#
+# The launcher image is the measured trust-root: pin it by @sha256 digest (the
+# digest + this file are hashed into the TDX quote). The launcher clones+builds
+# the gateway from source at boot; the attestation verifier is
+# the gateway's vendored confidential_verifier package, so it needs no separate pin.
+#
+# The gateway's source pin + static config are inlined as compose `configs:`
+# (measured into the attestation): the launcher clones the pin and the gateway
+# reads the config from mounted files. Secret values are supplied as dstack
+# ENCRYPTED SECRETS and referenced as ${VAR} so dstack injects them — only the
+# variable names appear in this public file, never the values.
+
+services:
+  # TLS-terminating ingress: requests Let's Encrypt certs via Cloudflare DNS-01 for a
+  # KMS-derived TLS key, registers under the dstack gateway domain, and reverse-proxies
+  # inbound 443 to the launcher's gateway on :8086. Pin by @sha256 digest like the
+  # launcher. DETERMINISTIC_TLS_KEY survives renewals from 2.7 on
+  # (Dstack-TEE/dstack-examples#132); published on GHCR only.
+  dstack-ingress:
+    image: ghcr.io/dstack-tee/dstack-ingress:2.8@sha256:60e682449534715a2f2e5b72326ca4229209c8e26c931c6f34d27e02200ac086
+    restart: unless-stopped
+    # The ingress is an L4 TCP proxy: every client connection maps 1:1 to a
+    # backend connection to the gateway, so it holds 2 fds per live connection.
+    # haproxy has no `ulimit-n` in its config; it derives an fd need from MAXCONN
+    # and raises its OWN soft nofile from the container hard limit. Pin the hard
+    # limit here (like `launcher`) so MAXCONN is never silently capped by whatever
+    # the docker daemon default happens to be. 65536 comfortably covers
+    # MAXCONN 16384 (~33k fds) with headroom.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "443:443"
+    environment:
+      # --- public config: literals, measured into the attestation ---
+      DNS_PROVIDER: cloudflare
+      GATEWAY_DOMAIN: gateway.${DSTACK_GATEWAY_DOMAIN}
+      # One TLS key per domain, derived from the dstack KMS (path tls/<domain>), so every
+      # replica serves the same key and renewals never change it. The gateway reads the
+      # served certificate's SPKI only at startup, so a key that changed on renewal made
+      # the attested SPKI stale. The key changes only with a new app ID or KMS.
+      DETERMINISTIC_TLS_KEY: "true"
+      # No CAA record. With one ACME account per replica, each replica replaced the
+      # others' accounturi CAA and renewals failed. Clients pin the attested SPKI, so
+      # CAA is defense in depth. The existing CAA records must be deleted once by hand:
+      # this flag only stops writing them.
+      SET_CAA: "false"
+      # Concurrent-connection ceiling. The image default is 4096; under real
+      # streaming load the ingress sat pinned at that ceiling ~84% of the time
+      # (avg ~3720 concurrent), so once a burst pushed past 4096 haproxy stopped
+      # accepting and clients saw a hang. Streaming LLM traffic keeps thousands of
+      # long-lived connections open at once, so give a 4x headroom. Must stay well
+      # under the nofile hard limit above (2 fds/conn in TCP mode).
+      MAXCONN: "16384"
+      # Idle (no-data) timeout, reset on any byte in either direction. The image
+      # default is 86400s (24h): a client that stops reading, or an upstream that
+      # goes silent, keeps its slot for a full day, which is how slots leaked
+      # toward the ceiling. 1800s reaps a genuinely idle/stalled connection while
+      # never touching a stream that is still flowing (even a slow one). NOTE:
+      # this is the one value to confirm against the longest legitimate silent
+      # gap a request can have — e.g. a reasoning model that thinks >30 min before
+      # its first token would be cut. Raise if such requests are expected.
+      TIMEOUT_CLIENT: 1800s
+      TIMEOUT_SERVER: 1800s
+      # Multi-domain TLS. The ingress is an L4 (TCP) proxy: it terminates TLS for
+      # each hostname and forwards the DECRYPTED stream untouched, so the client's
+      # original HTTP Host survives. The gateway uses that Host to pick the
+      # matching downstream_tls_binding. All public hostnames route by SNI to the
+      # same gateway listener (compose service name, not localhost). tee.redpill.ai
+      # and inference.phala.com are the TEE-only domains (see `tee_only_domains`
+      # below).
+      DOMAINS: |
+        tee.redpill.ai
+        inference.phala.com
+        api.redpill.ai
+      ROUTING_MAP: |
+        tee.redpill.ai=launcher:8086
+        inference.phala.com=launcher:8086
+        api.redpill.ai=launcher:8086
+      # --- secrets: values come from dstack Encrypted Secrets (never commit values) ---
+      # NOTE: this single Cloudflare token must have DNS-edit (and CAA) rights on
+      # BOTH the redpill.ai and phala.com zones, or cert issuance for one fails.
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN}
+      CERTBOT_EMAIL: ${CERTBOT_EMAIL}
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - /var/run/tappd.sock:/var/run/tappd.sock
+      - cert-data:/etc/letsencrypt
+      # Per-domain leaf certs (cert-<domain>.pem) the gateway reads to bind SPKI.
+      - evidences:/evidences
+
+  launcher:
+    image: ghcr.io/redpill-ai/private-ai-launcher@sha256:c083ff9e6a5ddf10f6c9e9bb1f74cc618deebecfea5208b563c574399db4637c
+    restart: always
+    # The gateway opens many fds (inbound conns, per-upstream pools, control-plane
+    # + verifier calls). Docker's default nofile (often 1024) is far too low: under
+    # load it hit EMFILE ("Too many open files"), which killed the gateway's accept
+    # loop. Raise the limit well above peak concurrency.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    # supervisord streams the gateway logs to the container stdout; cap the
+    # runtime log on disk so it can't grow unbounded (~500MB total, rotated).
+    # The gateway writes no per-request lines — startup, verification, and its
+    # own errors only — so the volume is low.
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+    # no host port: traffic enters via dstack-ingress (443) and reaches the
+    # gateway over the compose network as http://launcher:8086.
+    expose:
+      - "8086"
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock   # only the gateway uses this
+      - pal-cache:/var/lib/pag/cache                 # cargo/uv build cache (speeds reboots)
+      - pal-state:/var/lib/pag/state                 # mutable upstreams.json + sessions.jsonl
+      - evidences:/evidences:ro                      # ingress-minted per-domain leaf certs (cert-<domain>.pem)
+      - privatemode-manifests:/run/privatemode-manifests:ro
+    # Static gateway config + upstream seed are mounted from the `configs:` block
+    # at the bottom (measured into the attestation). The source pin is passed via
+    # `environment:` instead (see below).
+    # `docker compose up` does NOT recreate the container when only a `configs:`
+    # content changes, so the old file stays mounted. Bump this label whenever
+    # gateway-config / gateway-upstreams change to force a recreate.
+    labels:
+      private-ai-gateway.config-rev: "6"
+    configs:
+      - source: gateway-config
+        target: /etc/private-ai-gateway/gateway.config.json
+      - source: gateway-upstreams
+        target: /etc/private-ai-gateway/upstreams.seed.json
+    secrets:
+      - source: privatemode-api-key
+        target: privatemode-api-key
+    depends_on:
+      - privatemode-proxy
+    environment:
+      # The gateway reads its whole policy from this mounted static config file
+      # (see `configs:` above); CONFIG_PATH is the only gateway-facing env var.
+      - PRIVATE_AI_GATEWAY_CONFIG_PATH=/etc/private-ai-gateway/gateway.config.json
+      # Tracing filter. The gateway does not log requests; failures are
+      # accounted for in the control plane's usage pipeline.
+      - RUST_LOG=info
+      # Gateway source pin. These literals are measured into the attestation, and
+      # because they live in `environment:` (part of Compose's config-hash) a
+      # COMMIT_SHA bump forces a container recreate on `phala deploy` — so the new
+      # pin actually takes effect. (A `configs:`-file pin would not: Compose ignores
+      # config content when deciding to recreate, so the change would never apply.)
+      # entrypoint.sh writes /etc/git-launcher/gateway.conf from these, and the
+      # gateway reads that file as its attested source provenance.
+      - PRIVATE_AI_GATEWAY_REPO_URL=https://github.com/Dstack-TEE/private-ai-gateway.git
+      - PRIVATE_AI_GATEWAY_REPO_COMMIT=9f3e693befca172c0672fc3af551cab253570540
+      # NEAR AI verification posts TDX quotes to the dstack-verifier sidecar below;
+      # reach it by compose service name (localhost would be the launcher itself).
+      - DSTACK_VERIFIER_URL=http://dstack-verifier:8080
+      # --- secrets: values come from dstack Encrypted Secrets (never commit values) ---
+      # Control-plane credentials. The gateway's in-process middleware reads these
+      # from the `middleware` config section below (rendered from the same secrets).
+      - PRIVATE_AI_GATEWAY_CONTROL_URL=${PRIVATE_AI_GATEWAY_CONTROL_URL}
+      - PRIVATE_AI_GATEWAY_CONTROL_TOKEN=${PRIVATE_AI_GATEWAY_CONTROL_TOKEN}
+
+  # Official Privatemode proxy, co-deployed on the private Compose network.
+  privatemode-proxy:
+    image: ghcr.io/edgelesssys/privatemode/privatemode-proxy@sha256:cf046abd3f6cbccccc69cc742533607235b756cb497f8d23d4b02f42fc223334
+    command:
+      - --workspace
+      - /var/lib/privatemode
+      - --port
+      - "8080"
+      - --api-key
+      - "@/run/secrets/privatemode-api-key"
+      - --api-key-fallback=always
+      - --disable-prompt-cache=false
+      - --nvidia-ocsp-allow-unknown=false
+      - --nvidia-ocsp-revoked-grace-period=0
+    tmpfs:
+      - /var/lib/privatemode:mode=0700
+    volumes:
+      - privatemode-manifests:/var/lib/privatemode/manifests
+    secrets:
+      - source: privatemode-api-key
+        target: privatemode-api-key
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # TDX quote verifier for the NEAR AI path (reproduces ACPI/boot measurements via
+  # QEMU). The gateway reaches it at http://dstack-verifier:8080 (DSTACK_VERIFIER_URL).
+  dstack-verifier:
+    image: ghcr.io/dstack-tee/dstack-verifier:0.6.5@sha256:a8f4d606ec53bbbf05bb128d618de1de8fbe2f0b8679d326b34710260a290ca4
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # Host-metrics exporter for observing this CVM (CPU/mem/disk/net/fd). Inside a
+  # CVM the container's /, /proc, /sys ARE the guest's, so node-exporter reports
+  # the CVM's own state. Pinned by @sha256 like the other images (measured into
+  # the attestation). Exposed on 9100 (reached via the dstack gateway) and guarded
+  # by HTTP basic auth — both username and the bcrypt password HASH are injected as
+  # dstack Encrypted Secrets, so neither appears in this measured file.
+  node-exporter:
+    image: prom/node-exporter:v1.8.2@sha256:4032c6d5bfd752342c3e631c2f1de93ba6b86c41db6b167b9a35372c139e7706
+    restart: unless-stopped
+    pid: host
+    command:
+      - '--path.rootfs=/host'
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--web.config.file=/etc/node-exporter/web-config.yml'
+    volumes:
+      - /:/host:ro,rslave
+    configs:
+      - source: node-exporter-web-config
+        target: /etc/node-exporter/web-config.yml
+    ports:
+      - "9100:9100"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  pal-cache:
+  pal-state:
+  cert-data:   # Let's Encrypt certs/keys persisted for dstack-ingress
+  evidences:   # ingress attestation evidence + per-domain leaf certs, shared read-only with the gateway
+  privatemode-manifests:
+
+# Inlined, measured into the attestation. Public pins use LITERAL values so the
+# code version is bound into compose_hash; only secrets use ${VAR} (injected by
+# dstack, never measured).
+configs:
+  # Static gateway config. `admin_token`, the dedicated upstream pull token, and
+  # the control-plane credentials are secrets — ${VAR} keeps their values out of
+  # the measured compose while the presence and destination stay measured. The
+  # `middleware` section runs the in-process middleware, which consults the control
+  # plane at `control_url`.
+  gateway-config:
+    content: |
+      {
+        "bind": "0.0.0.0:8086",
+        "state_dir": "/var/lib/pag/state",
+        "upstream_config_seed_path": "/etc/private-ai-gateway/upstreams.seed.json",
+        "upstream_pull": {
+          "url": "https://service.redpill.ai/api/admin/gateway-upstreams/config",
+          "token": "${PRIVATE_AI_GATEWAY_PULL_TOKEN:?set PRIVATE_AI_GATEWAY_PULL_TOKEN}",
+          "refresh_seconds": 300,
+          "request_timeout_seconds": 90
+        },
+        "admin_token": "${PRIVATE_AI_GATEWAY_ADMIN_TOKEN:?set PRIVATE_AI_GATEWAY_ADMIN_TOKEN}",
+        "tls": {
+          "domain_certificates": [
+            { "domain": "tee.redpill.ai", "certificate_path": "/evidences/cert-tee.redpill.ai.pem" },
+            { "domain": "inference.phala.com", "certificate_path": "/evidences/cert-inference.phala.com.pem" },
+            { "domain": "api.redpill.ai", "certificate_path": "/evidences/cert-api.redpill.ai.pem" }
+          ]
+        },
+        "middleware": {
+          "control_url": "${PRIVATE_AI_GATEWAY_CONTROL_URL:?set PRIVATE_AI_GATEWAY_CONTROL_URL}",
+          "control_token": "${PRIVATE_AI_GATEWAY_CONTROL_TOKEN:?set PRIVATE_AI_GATEWAY_CONTROL_TOKEN}",
+          "tee_only_domains": ["tee.redpill.ai", "inference.phala.com"]
+        },
+        "privatemode_proxy": {
+          "base_url": "http://privatemode-proxy:8080",
+          "manifest_log_path": "/run/privatemode-manifests/log.txt",
+          "credential_path": "/run/secrets/privatemode-api-key",
+          "credential_sha256": "70809859565c16e6c7bde0b4ed896d99f68fe53432bcbcf348a642c385d1febe",
+          "proxy_image_digest": "sha256:cf046abd3f6cbccccc69cc742533607235b756cb497f8d23d4b02f42fc223334"
+        }
+      }
+  # Initial upstream routes: seeded into <state_dir>/upstreams.json only when empty,
+  # then managed at runtime via PUT /v1/admin/upstreams (does not touch this file).
+  gateway-upstreams:
+    content: |
+      []
+  # node-exporter basic-auth credentials. exporter-toolkit's basic_auth_users maps
+  # username -> bcrypt hash; both are ${VAR} so dstack substitutes the injected
+  # secret values when rendering this file into the container — only the literals
+  # are measured. NODE_EXPORTER_PASSWORD_HASH must be a bcrypt hash
+  # (`htpasswd -nBC 10 "" | tr -d ':\n'`), NOT the plaintext password; the plaintext
+  # goes to the external Prometheus scrape config.
+  node-exporter-web-config:
+    content: |
+      basic_auth_users:
+        ${NODE_EXPORTER_USER:?set NODE_EXPORTER_USER}: ${NODE_EXPORTER_PASSWORD_HASH:?set NODE_EXPORTER_PASSWORD_HASH}
+
+secrets:
+  privatemode-api-key:
+    environment: PRIVATEMODE_API_KEY
