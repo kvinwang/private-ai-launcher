@@ -2,9 +2,12 @@ name: build-launcher-image
 
 # Build the launcher trust-root image reproducibly and push it to GHCR:
 # linux/amd64, SOURCE_DATE_EPOCH + rewrite-timestamp for stable layer timestamps,
-# and no provenance/sbom attestations (those change the digest and turn the
-# single-arch image into an OCI index). The job prints the pushed digest to pin
-# in docker-compose.yml.
+# OCI media types (same manifest as a local OCI export), and no buildx
+# provenance/sbom (those change the digest and turn the single-arch image into an
+# OCI index). BuildKit and the Dockerfile frontend are pinned so anyone can
+# rebuild the same digest (see README.md). Build provenance is a separate signed
+# attestation pushed next to the image; it does not change the image digest. The
+# job prints the pushed digest to pin in docker-compose.yml.
 #
 # Deliberate trigger only: push a version tag (e.g. `0.1.6`) or run it manually.
 on:
@@ -20,6 +23,9 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/private-ai-launcher
@@ -34,6 +40,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
 
       - uses: docker/login-action@v3
         with:
@@ -53,7 +61,15 @@ jobs:
           platforms: linux/amd64
           provenance: false
           sbom: false
-          outputs: type=image,name=${{ env.IMAGE }}:${{ steps.meta.outputs.tag }},push=true,rewrite-timestamp=true
+          build-args: LAUNCHER_COMMIT=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }}:${{ steps.meta.outputs.tag }},push=true,oci-mediatypes=true,rewrite-timestamp=true
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
       - name: Print digest to pin
         run: |

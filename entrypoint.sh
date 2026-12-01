@@ -37,22 +37,19 @@ CACHE=${CACHE_DIR:-/var/lib/pag/cache}
 STATE=${STATE_DIR:-/var/lib/pag/state}
 mkdir -p "$WORK" "$CACHE" "$STATE"
 
-# Write the git-launcher config the gateway reads for its attested source
-# provenance, from the pin resolved above. The path is fixed in the gateway
-# binary, which parses REPO_URL/COMMIT_SHA and ignores other keys.
-mkdir -p "$(dirname "$GIT_LAUNCHER_CONF")"
-cat > "$GIT_LAUNCHER_CONF" <<EOF
-REPO_URL=$PRIVATE_AI_GATEWAY_REPO_URL
-COMMIT_SHA=$PRIVATE_AI_GATEWAY_REPO_COMMIT
-WORK_DIR=$WORK/gateway
-EOF
+# The launcher commit this image was built from, baked in at image build time.
+LAUNCHER_SOURCE=$(cat /etc/private-ai-launcher/source)
+[[ $LAUNCHER_SOURCE =~ @[0-9a-f]{40}$ ]] || die "bad launcher source: $LAUNCHER_SOURCE"
 
+# Empty the build caches on every boot, so the binary is a clean build of the
+# pinned commit and nothing is reused from the unmeasured cache volume.
+# Set here, not inherited: the rust base image points CARGO_HOME at its toolchain.
 export HOME=${HOME:-/root}
-export CARGO_HOME=${CARGO_HOME:-$CACHE/cargo}
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$CACHE/target}
-export UV_CACHE_DIR=${UV_CACHE_DIR:-$CACHE/uv}
-export UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-$CACHE/uv-python}
-export PATH="$CARGO_HOME/bin:$PATH"
+export CARGO_HOME=$CACHE/cargo
+export CARGO_TARGET_DIR=$CACHE/target
+export UV_CACHE_DIR=$CACHE/uv
+export UV_PYTHON_INSTALL_DIR=$CACHE/uv-python
+rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$UV_CACHE_DIR" "$UV_PYTHON_INSTALL_DIR"
 mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR" "$UV_CACHE_DIR" "$UV_PYTHON_INSTALL_DIR"
 
 # Clone helper: fetch an exact commit, verify it, then drop the .git directory.
@@ -72,11 +69,12 @@ clone_at() { # url commit dest
 # verifier package, so this is the only checkout.
 clone_at "$PRIVATE_AI_GATEWAY_REPO_URL" "$PRIVATE_AI_GATEWAY_REPO_COMMIT" "$WORK/gateway"
 
-# Build from the pinned source with locked/frozen dependencies (cache-backed).
+# Build from the pinned source with locked/frozen dependencies.
 log "build gateway (cargo --release --locked)"
 ( cd "$WORK/gateway" && cargo build --release --locked --bin private-ai-gateway )
 GATEWAY_BIN="$CARGO_TARGET_DIR/release/private-ai-gateway"
 [ -x "$GATEWAY_BIN" ] || die "gateway binary missing at $GATEWAY_BIN"
+BUILD_OUTPUT_SHA256=$(sha256sum "$GATEWAY_BIN" | cut -d' ' -f1)
 
 # The gateway runs the provider-verifier bridge itself, via `uv run` in its OWN
 # project (scripts/private_ai_provider_verifier.py), so the env that must exist at
@@ -87,6 +85,19 @@ GATEWAY_BIN="$CARGO_TARGET_DIR/release/private-ai-gateway"
 # no separate verifier env or PRIVATE_AI_VERIFIER_DIR is needed.
 log "freeze gateway provider-verifier venv (uv sync --frozen)"
 ( cd "$WORK/gateway" && uv venv --python 3.12 .venv && uv sync --frozen --no-dev )
+
+# Write the git-launcher config the gateway reads for its attested source
+# provenance: the gateway pin, the launcher image source, and the hash of the
+# binary built above. The path is fixed in the gateway binary, which parses
+# REPO_URL/COMMIT_SHA and ignores other keys.
+mkdir -p "$(dirname "$GIT_LAUNCHER_CONF")"
+cat > "$GIT_LAUNCHER_CONF" <<EOF
+REPO_URL=$PRIVATE_AI_GATEWAY_REPO_URL
+COMMIT_SHA=$PRIVATE_AI_GATEWAY_REPO_COMMIT
+WORK_DIR=$WORK/gateway
+LAUNCHER_SOURCE=$LAUNCHER_SOURCE
+BUILD_OUTPUT_SHA256=$BUILD_OUTPUT_SHA256
+EOF
 
 # Run under supervisord and hand off.
 # supervisord manages the long-running processes: per-process autorestart on a
