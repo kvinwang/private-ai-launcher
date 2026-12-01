@@ -75,8 +75,21 @@ this repo). In it:
 2. Set the pinned source `PRIVATE_AI_GATEWAY_REPO_URL` / `PRIVATE_AI_GATEWAY_REPO_COMMIT`
    (audited full SHA) as literal env — it is measured into the attestation and also
    pins the gateway's vendored verifier package.
-3. Provide the runtime configuration as **dstack encrypted secrets** (`${VAR}`).
-4. `phala deploy` it (+ secrets), then verify the attestation against the CVM URL.
+3. Optionally (recommended) also pin `PRIVATE_AI_GATEWAY_SOURCE_SHA256`, a
+   SHA-256 digest of the commit's content, as literal env. A commit id is a
+   SHA-1 hash; when this is set the launcher refuses to build a checkout whose
+   content does not match it. Compute it from any clone of the gateway repo:
+
+   ```bash
+   ./source-sha256.sh <path-to-gateway-clone> <commit>
+   ```
+
+   It is the SHA-256 of `<mode> <sha256 of blob> <path>\0` for every entry of
+   `git ls-tree -r -z --full-tree <commit>`, in that order (a submodule entry uses
+   its commit id). It depends only on the commit's tree, not on the git version,
+   git config or `.gitattributes`.
+4. Provide the runtime configuration as **dstack encrypted secrets** (`${VAR}`).
+5. `phala deploy` it (+ secrets), then verify the attestation against the CVM URL.
 
 ## Notes
 - Determinism: builds use `cargo --release --locked` and `uv sync --frozen`. The
